@@ -31,6 +31,8 @@ Then turn it on in **Settings > Plugins** if it shows as off.
 
 - Desktop-only, SDK-only plugin. It reads and writes the message box through
   `host.composer.getDraft`, `setDraft`, `insertText` and `focus`.
+- If a restored prompt cannot be shown in the message box, the entry is kept and
+  its text is copied to the clipboard (`ctx.os.writeClipboard`) so it is not lost.
 - Stashed prompt text is stored in this plugin's own storage (`ctx.storage`) on
   this machine. It never leaves the machine.
 - No network calls, no shell commands, no gateway calls, no background polling,
@@ -46,6 +48,9 @@ Independent codebase. The interaction design follows T3 Code's prompt stash
 npm install
 npm test
 ```
+
+Without `npm install`, point `JSDOM_FROM` at any folder whose `node_modules`
+holds jsdom: `JSDOM_FROM=/path/to/folder npm test`.
 
 The tests run the real `desktop/plugin.js` under Node with a stubbed SDK and a
 jsdom document (simulated checks, not an in-app run).
