@@ -19,6 +19,22 @@ The shortcut is rebindable in **Settings > Keyboard Shortcuts > Stash**. Two
 command-palette entries are also added: *Stash: stash prompt or restore* and
 *Stash: open stashed prompts*.
 
+## Screenshots
+
+Taken in Hermes Desktop on Linux.
+
+**Ctrl+S stashes the prompt.** The box clears, a toast offers Undo, and the badge counts stashed prompts.
+
+![Prompt stashed, badge shows 2](docs/stashed.png)
+
+**Ctrl+S on an empty box opens the picker.**
+
+![Stash picker with two prompts](docs/picker.png)
+
+**Enter restores the prompt** into the message box of the chat you are looking at.
+
+![Restored prompt, badge shows 1](docs/restored.png)
+
 ## Install
 
 ```bash
