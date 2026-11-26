@@ -1,0 +1,7 @@
+name: prompt-stash
+version: "0.1.0"
+description: "T3 Code-style prompt stash for Hermes Desktop: Ctrl+S saves the half-written prompt and clears the box, Ctrl+S on an empty box brings it back."
+author: Murali-lns
+license: MIT
+homepage: https://github.com/Murali-lns/hermes-prompt-stash
+requires_hermes: ">=0.23.4"
