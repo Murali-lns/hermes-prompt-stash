@@ -14,7 +14,7 @@ const req = createRequire(process.env.JSDOM_FROM ? join(process.env.JSDOM_FROM, 
 const { JSDOM } = req('jsdom')
 
 // ── stubs ───────────────────────────────────────────────────────────────────
-const state = { draft: '', notes: [], registered: [], storage: new Map(), setDraftOk: true, inserts: [] }
+const state = { draft: '', notes: [], registered: [], storage: new Map(), setDraftOk: true, ghost: false, addrs: [], clip: [] }
 const atom = v => {
   let cur = v
   return { get: () => cur, set: n => { cur = n } }
@@ -28,16 +28,17 @@ globalThis.__sdk = {
   useValue: a => a.get(),
   host: {
     notify: n => state.notes.push(n),
+    state: { focusedStoredSessionId: { get: () => 'stored-1' }, focusedSessionId: { get: () => 'rt-1' } },
     composer: {
-      getDraft: async () => state.draft,
-      setDraft: async (_s, t) => {
-        if (!state.setDraftOk) return false
-        state.draft = t
-        return true
+      getDraft: async a => {
+        state.addrs.push(['get', a])
+        return state.draft
       },
-      insertText: async (_s, t, o) => {
-        state.inserts.push(o?.mode)
-        state.draft = state.draft + '\n\n' + t
+      setDraft: async (a, t) => {
+        state.addrs.push(['set', a])
+        if (!state.setDraftOk) return false
+        if (state.ghost) return true // a hidden composer claimed the write
+        state.draft = t
         return true
       },
       focus: () => {}
@@ -61,8 +62,10 @@ async function fresh(stored) {
   state.draft = ''
   state.notes = []
   state.registered = []
-  state.inserts = []
   state.setDraftOk = true
+  state.ghost = false
+  state.addrs = []
+  state.clip = []
   state.storage = new Map(stored ? [['entries-v1', stored]] : [])
   const file = join(dir, `plugin-${n++}.mjs`)
   writeFileSync(file, src)
@@ -70,19 +73,19 @@ async function fresh(stored) {
   const ctx = {
     register: c => state.registered.push(c),
     storage: { get: (k, d) => (state.storage.has(k) ? state.storage.get(k) : d), set: (k, v) => state.storage.set(k, v) },
-    onDispose: () => {}
+    onDispose: () => {},
+    os: { writeClipboard: async t => (state.clip.push(t), true) }
   }
   mod.register(ctx)
   const key = state.registered.find(c => c.area === 'keybinds').data
   const press = async () => {
     key.run()
-    await new Promise(r => setTimeout(r, 0))
-    await new Promise(r => setTimeout(r, 0))
+    await new Promise(r => setTimeout(r, 200))
   }
   const badge = state.registered.find(c => c.area === 'composer.actions')
   return { key, press, badge, entries: () => state.storage.get('entries-v1') || [] }
 }
-const tick = () => new Promise(r => setTimeout(r, 0))
+const tick = () => new Promise(r => setTimeout(r, 90))
 const keydown = (key, opts = {}) =>
   document.querySelector('.pstash-box').dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, ...opts }))
 
@@ -157,16 +160,32 @@ test('Restoring into a box that already has text appends a paragraph', async () 
   keydown('Enter')
   await tick()
   await tick()
-  assert.deepEqual(state.inserts, ['block'])
   assert.equal(state.draft, 'typed meanwhile\n\nstashed')
 })
 
-test('A failed restore keeps the entry and says why', async () => {
+test('A failed restore keeps the entry, says why, and copies it to the clipboard', async () => {
   const p = await fresh([{ id: 'a', text: 'keep me', at: 1 }])
   state.setDraftOk = false
   await p.press()
   assert.equal(p.entries().length, 1)
   assert.equal(state.notes.at(-1).kind, 'error')
+  assert.deepEqual(state.clip, ['keep me'])
+})
+
+test('A restore that a hidden composer swallows is detected and the entry is kept', async () => {
+  const p = await fresh([{ id: 'a', text: 'do not lose me', at: 1 }])
+  state.ghost = true
+  await p.press()
+  assert.equal(p.entries().length, 1, 'entry not consumed')
+  assert.equal(state.notes.at(-1).kind, 'error')
+})
+
+test('Reads and writes address the focused session, not the bus-active composer', async () => {
+  const p = await fresh()
+  state.draft = 'hello'
+  await p.press()
+  assert.ok(state.addrs.length > 0)
+  assert.ok(state.addrs.every(([, a]) => a === 'stored-1'), JSON.stringify(state.addrs))
 })
 
 test('Stash holds at most 20 entries and reports the dropped one', async () => {

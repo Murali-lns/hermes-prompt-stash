@@ -9,7 +9,8 @@
  * Restoring takes the entry out of the stash (a queue, not a library). Restored text is
  * appended as a new paragraph when the composer already holds text.
  *
- * SDK-only: host.composer.getDraft / setDraft / insertText / focus, ctx.storage.
+ * SDK-only: host.composer.getDraft / setDraft / focus, host.state focus atoms, ctx.storage,
+ * ctx.os.writeClipboard (only as a fallback when a restore cannot be shown).
  * No network, no shell, no gateway calls, no telemetry. Entries stay in this plugin's
  * own storage on this machine.
  */
@@ -72,22 +73,47 @@ function remove(id) {
 }
 
 // ── composer actions ────────────────────────────────────────────────────────
+//
+// Address the composer of the FOCUSED session (tile-aware), not the bus's "active"
+// composer: with tabs/tiles open, "active" can be a hidden keep-alive composer, so a
+// write lands where the user cannot see it. Every write is read back before the
+// stash is changed, so an entry is never consumed by a restore that did not show up.
 
-async function draft() {
+function address() {
+  const stored = host.state?.focusedStoredSessionId?.get?.()
+  const live = host.state?.focusedSessionId?.get?.()
+  return stored || live || 'new'
+}
+
+async function readDraft(addr) {
   try {
-    const text = await host.composer.getDraft(null)
-    return typeof text === 'string' ? text : ''
+    const text = await host.composer.getDraft(addr)
+    if (typeof text === 'string') return text
+    const active = await host.composer.getDraft(null)
+    return typeof active === 'string' ? active : ''
   } catch {
     return ''
   }
 }
 
+const norm = t => String(t || '').replace(/[\s\u200b\u00a0]+/g, ' ').trim()
+const settle = () => new Promise(r => setTimeout(r, 60))
+
+async function writeDraft(addr, text) {
+  let ok = await host.composer.setDraft(addr, text).catch(() => false)
+  if (!ok && addr !== null) ok = await host.composer.setDraft(null, text).catch(() => false)
+  return ok
+}
+
 async function putBack(text) {
-  const current = await draft()
-  const ok = current.trim()
-    ? await host.composer.insertText(null, text, { mode: 'block' })
-    : await host.composer.setDraft(null, text)
-  if (ok) host.composer.focus?.(null)
+  const addr = address()
+  const before = await readDraft(addr)
+  const want = before.trim() ? `${before.replace(/\s+$/, '')}\n\n${text}` : text
+  if (!(await writeDraft(addr, want))) return false
+  await settle()
+  const after = norm(await readDraft(addr))
+  const ok = after.includes(norm(text).slice(0, 200))
+  if (ok) host.composer.focus?.(addr)
   return ok
 }
 
@@ -96,10 +122,16 @@ async function restore(id) {
   if (!entry) return false
   const ok = await putBack(entry.text)
   if (!ok) {
-    host.notify({ kind: 'error', message: 'Open a chat first: there is no message box to restore into.' })
+    const copied = await CTX?.os?.writeClipboard?.(entry.text).catch?.(() => false)
+    host.notify({
+      kind: 'error',
+      message: 'Could not put the prompt back into the message box, so it stays in the stash.',
+      detail: copied ? 'It was also copied to the clipboard: click the message box and paste.' : 'Click the message box of a chat and try again.'
+    })
     return false
   }
   take(id)
+  pulse()
   return true
 }
 
@@ -108,10 +140,14 @@ async function stashOrOpen() {
     closePicker()
     return
   }
-  const text = await draft()
+  const addr = address()
+  const text = await readDraft(addr)
   if (text.trim()) {
     const { entry, evicted } = push(text)
-    const cleared = await host.composer.setDraft(null, '')
+    await writeDraft(addr, '')
+    await settle()
+    const cleared = !norm(await readDraft(addr))
+    pulse()
     host.notify({
       kind: 'success',
       message: cleared ? 'Prompt stashed' : 'Prompt stashed (the message box could not be cleared)',
@@ -119,8 +155,7 @@ async function stashOrOpen() {
       action: {
         label: 'Undo',
         onClick: () => {
-          if (!$entries.get().some(e => e.id === entry.id)) return
-          void putBack(entry.text).then(ok => ok && take(entry.id))
+          if ($entries.get().some(e => e.id === entry.id)) void restore(entry.id)
         }
       }
     })
@@ -139,6 +174,10 @@ async function stashOrOpen() {
 // ── picker (plain DOM, owned by this plugin) ────────────────────────────────
 
 let pickerEl = null
+const $pulse = atom(0)
+function pulse() {
+  $pulse.set($pulse.get() + 1)
+}
 
 function closePicker() {
   pickerEl?.remove()
@@ -269,10 +308,12 @@ function openPicker() {
 
 function StashBadge() {
   const count = useValue($entries).length
+  const beat = useValue($pulse)
   if (!count) return null
   return jsxs('button', {
     type: 'button',
-    className: 'pstash-badge',
+    key: `b${beat}`,
+    className: 'pstash-badge' + (beat ? ' pstash-pulse' : ''),
     title: `${count} stashed prompt${count === 1 ? '' : 's'} (Ctrl+S on an empty box)`,
     'aria-label': `Open stash, ${count} saved`,
     onClick: () => (count === 1 ? void restore($entries.get()[0].id) : openPicker()),
@@ -285,6 +326,9 @@ function StashBadge() {
 const STYLE = `
 .pstash-badge { display:inline-flex; align-items:center; gap:4px; height:28px; padding:0 8px; border-radius:999px; cursor:pointer;
   border:1px solid var(--ui-stroke-secondary); background:transparent; color:var(--ui-text-secondary); font:inherit; font-size:0.75rem; }
+.pstash-pulse { animation:pstash-pop 420ms cubic-bezier(.2,0,0,1); }
+@keyframes pstash-pop { 0% { transform:scale(1); } 35% { transform:scale(1.18); border-color:var(--ui-accent, currentColor); } 100% { transform:scale(1); } }
+@media (prefers-reduced-motion: reduce) { .pstash-pulse { animation:none; } }
 .pstash-badge:hover { color:var(--ui-text-primary); background:var(--ui-control-hover-background); }
 .pstash-overlay { position:fixed; inset:0; z-index:2147483000; background:rgb(0 0 0 / .4); display:flex; justify-content:center; align-items:flex-end; padding-bottom:18vh; }
 .pstash-box { width:min(620px, 92vw); border-radius:14px; overflow:hidden; outline:none; border:1px solid var(--ui-stroke-secondary);
